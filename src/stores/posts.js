@@ -8,7 +8,6 @@ export const usePostsStore = defineStore('posts', () => {
   const loading = ref(false)
   const error = ref(null)
 
-  // Keep raw ISO timestamp on each post so sorting always works
   const sortedPosts = computed(() =>
     [...posts.value].sort((a, b) => new Date(b._createdAt) - new Date(a._createdAt))
   )
@@ -44,7 +43,7 @@ export const usePostsStore = defineStore('posts', () => {
         createdAt: formatRelativeTime(c.created_at),
       })),
       createdAt: formatRelativeTime(row.created_at),
-      _createdAt: row.created_at, // raw ISO for sorting
+      _createdAt: row.created_at,
     }
   }
 
@@ -52,7 +51,6 @@ export const usePostsStore = defineStore('posts', () => {
   async function fetchPosts() {
     loading.value = true
     error.value = null
-
     const { data, error: err } = await supabase
       .from('posts')
       .select(`
@@ -67,34 +65,36 @@ export const usePostsStore = defineStore('posts', () => {
       .order('created_at', { ascending: false })
       .limit(50)
 
-    if (err) {
-      error.value = err.message
-      console.error('fetchPosts error:', err.message)
-    } else {
-      posts.value = (data || []).map(formatPost)
-    }
-
+    if (err) { error.value = err.message; console.error('fetchPosts:', err.message) }
+    else posts.value = (data || []).map(formatPost)
     loading.value = false
   }
 
   // ── CREATE ─────────────────────────────────────────────────
   async function createPost({ content, imageFile, feeling }) {
     const authStore = useAuthStore()
-    if (!authStore.currentUser?.id) return
+    if (!authStore.currentUser?.id) throw new Error('Not logged in')
 
     let image_url = null
 
+    // Upload image if provided — if it fails, post without image rather than blocking
     if (imageFile instanceof File) {
-      const ext = imageFile.name.split('.').pop()
-      const path = `${authStore.currentUser.id}/${Date.now()}.${ext}`
-      image_url = await uploadFile('post-images', imageFile, path)
+      try {
+        const ext = imageFile.name.split('.').pop().toLowerCase()
+        const safeName = `${Date.now()}.${ext}`
+        const path = `${authStore.currentUser.id}/${safeName}`
+        image_url = await uploadFile('post-images', imageFile, path)
+      } catch (uploadErr) {
+        console.warn('Image upload failed, posting without image:', uploadErr.message)
+        // Don't throw — still post the text
+      }
     }
 
     const { data, error: err } = await supabase
       .from('posts')
       .insert({
         author_id: authStore.currentUser.id,
-        content: content || '',
+        content: (content || '').trim(),
         image_url,
         feeling: feeling || null,
       })
@@ -109,7 +109,10 @@ export const usePostsStore = defineStore('posts', () => {
       `)
       .single()
 
-    if (err) { console.error('createPost error:', err.message); throw err }
+    if (err) {
+      console.error('createPost error:', err.message)
+      throw new Error(err.message)
+    }
 
     const formatted = formatPost(data)
     posts.value.unshift(formatted)
@@ -120,13 +123,11 @@ export const usePostsStore = defineStore('posts', () => {
   async function updatePost(id, { content }) {
     const { data, error: err } = await supabase
       .from('posts')
-      .update({ content, updated_at: new Date().toISOString() })
+      .update({ content: (content || '').trim(), updated_at: new Date().toISOString() })
       .eq('id', id)
       .select()
       .single()
-
-    if (err) { console.error('updatePost error:', err.message); throw err }
-
+    if (err) { console.error('updatePost:', err.message); throw new Error(err.message) }
     const index = posts.value.findIndex(p => p.id === id)
     if (index !== -1) posts.value[index] = { ...posts.value[index], content: data.content }
   }
@@ -134,7 +135,7 @@ export const usePostsStore = defineStore('posts', () => {
   // ── DELETE ─────────────────────────────────────────────────
   async function deletePost(id) {
     const { error: err } = await supabase.from('posts').delete().eq('id', id)
-    if (err) { console.error('deletePost error:', err.message); throw err }
+    if (err) { console.error('deletePost:', err.message); throw new Error(err.message) }
     posts.value = posts.value.filter(p => p.id !== id)
   }
 
@@ -143,17 +144,14 @@ export const usePostsStore = defineStore('posts', () => {
     const post = posts.value.find(p => p.id === postId)
     if (!post) return
     const isLiked = post.likes.includes(userId)
-
     if (isLiked) {
-      post.likes = post.likes.filter(id => id !== userId) // optimistic
-      const { error: err } = await supabase
-        .from('likes').delete().eq('post_id', postId).eq('user_id', userId)
-      if (err) { post.likes.push(userId); console.error('unlike error:', err.message) }
+      post.likes = post.likes.filter(id => id !== userId)
+      const { error: err } = await supabase.from('likes').delete().eq('post_id', postId).eq('user_id', userId)
+      if (err) { post.likes.push(userId); console.error('unlike:', err.message) }
     } else {
-      post.likes.push(userId) // optimistic
-      const { error: err } = await supabase
-        .from('likes').insert({ post_id: postId, user_id: userId })
-      if (err) { post.likes = post.likes.filter(id => id !== userId); console.error('like error:', err.message) }
+      post.likes.push(userId)
+      const { error: err } = await supabase.from('likes').insert({ post_id: postId, user_id: userId })
+      if (err) { post.likes = post.likes.filter(id => id !== userId); console.error('like:', err.message) }
     }
   }
 
@@ -161,15 +159,12 @@ export const usePostsStore = defineStore('posts', () => {
   async function addComment(postId, { text }) {
     const authStore = useAuthStore()
     if (!authStore.currentUser?.id) return
-
     const { data, error: err } = await supabase
       .from('comments')
       .insert({ post_id: postId, author_id: authStore.currentUser.id, text })
       .select(`id, author_id, text, created_at, profiles ( name, avatar_url )`)
       .single()
-
-    if (err) { console.error('addComment error:', err.message); throw err }
-
+    if (err) { console.error('addComment:', err.message); throw new Error(err.message) }
     const post = posts.value.find(p => p.id === postId)
     if (post) {
       post.comments.push({
@@ -186,7 +181,7 @@ export const usePostsStore = defineStore('posts', () => {
   // ── DELETE COMMENT ─────────────────────────────────────────
   async function deleteComment(postId, commentId) {
     const { error: err } = await supabase.from('comments').delete().eq('id', commentId)
-    if (err) { console.error('deleteComment error:', err.message); throw err }
+    if (err) { console.error('deleteComment:', err.message); throw new Error(err.message) }
     const post = posts.value.find(p => p.id === postId)
     if (post) post.comments = post.comments.filter(c => c.id !== commentId)
   }
@@ -196,19 +191,17 @@ export const usePostsStore = defineStore('posts', () => {
 
   function subscribeToFeed() {
     if (realtimeChannel) return
-
     realtimeChannel = supabase
       .channel('public:posts')
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'posts' },
         async (payload) => {
+          if (posts.value.find(p => p.id === payload.new.id)) return
           const { data } = await supabase
             .from('posts')
             .select(`*, profiles(id,name,avatar_url), likes(user_id), comments(id,author_id,text,created_at,profiles(name,avatar_url))`)
             .eq('id', payload.new.id)
             .single()
-          if (data && !posts.value.find(p => p.id === data.id)) {
-            posts.value.unshift(formatPost(data))
-          }
+          if (data) posts.value.unshift(formatPost(data))
         }
       )
       .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'posts' },

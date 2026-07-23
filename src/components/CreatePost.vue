@@ -13,6 +13,7 @@ const postImage = ref(null)    // preview URL (object URL) — shown in UI
 const postImageFile = ref(null) // raw File — sent to Supabase Storage
 const feeling = ref('')
 const submitting = ref(false)
+const postError = ref('')
 
 const canPost = computed(() => content.value.trim().length > 0 || postImage.value)
 
@@ -42,6 +43,7 @@ function closeModal() {
   postImage.value = null
   postImageFile.value = null
   feeling.value = ''
+  postError.value = ''
 }
 
 function handleImageUploaded({ url, file }) {
@@ -57,15 +59,16 @@ function handleImageRemoved() {
 async function submitPost() {
   if (!canPost.value) return
   submitting.value = true
+  postError.value = ''
   try {
     await postsStore.createPost({
       content: content.value,
-      imageFile: postImageFile.value, // real File → uploaded to Supabase Storage
+      imageFile: postImageFile.value,
       feeling: feeling.value || null,
     })
     closeModal()
   } catch (e) {
-    console.error('Post failed:', e.message)
+    postError.value = e.message || 'Failed to post. Please try again.'
   } finally {
     submitting.value = false
   }
@@ -229,13 +232,14 @@ const textareaClass = computed(() => {
 
           <!-- Post button — sticky at bottom -->
           <div class="px-5 pb-5 pt-2 flex-shrink-0 bg-white">
+            <p v-if="postError" class="text-red-500 text-sm mb-2 text-center bg-red-50 rounded-xl px-3 py-2">{{ postError }}</p>
             <button
               @click="submitPost"
               :disabled="!canPost || submitting"
               class="w-full bg-[#1877f2] hover:bg-[#166fe5] text-white font-bold py-3 rounded-xl transition disabled:opacity-40 disabled:cursor-not-allowed text-base flex items-center justify-center gap-2"
             >
               <span v-if="submitting" class="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
-              Post
+              {{ submitting ? 'Posting…' : 'Post' }}
             </button>
           </div>
         </div>
