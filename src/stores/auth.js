@@ -11,31 +11,45 @@ export const useAuthStore = defineStore('auth', () => {
   const currentUser = computed(() => user.value)
 
   async function fetchProfile(authUserId) {
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('*')
-      .eq('id', authUserId)
-      .single()
-    if (error) { console.error('fetchProfile error:', error.message); return null }
-    return data
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', authUserId)
+        .single()
+      if (error) { console.error('fetchProfile:', error.message); return null }
+      return data
+    } catch {
+      return null
+    }
   }
 
   // ── Bootstrap ──────────────────────────────────────────────
-  // Returns a promise that resolves once we know if the user is logged in.
-  // main.js awaits this before mounting so the router guard is never racing.
-  function init() {
-    return new Promise((resolve) => {
-      supabase.auth.onAuthStateChange(async (_event, newSession) => {
-        session.value = newSession
-        if (newSession) {
-          user.value = await fetchProfile(newSession.user.id)
-        } else {
-          user.value = null
-        }
-        // Resolve on first event (INITIAL_SESSION) — this is the definitive signal
-        loading.value = false
-        resolve()
-      })
+  // Uses getSession() which reads from localStorage synchronously-ish,
+  // so it ALWAYS resolves even when Supabase is unreachable.
+  // onAuthStateChange then keeps the session fresh after that.
+  async function init() {
+    try {
+      const { data: { session: existing } } = await supabase.auth.getSession()
+      if (existing) {
+        session.value = existing
+        user.value = await fetchProfile(existing.user.id)
+      }
+    } catch (e) {
+      // Network down — still mount the app, just not logged in
+      console.warn('Supabase unreachable on init:', e.message)
+    } finally {
+      loading.value = false
+    }
+
+    // Keep session live (token refresh, multi-tab logout, etc.)
+    supabase.auth.onAuthStateChange(async (_event, newSession) => {
+      session.value = newSession
+      if (newSession) {
+        user.value = await fetchProfile(newSession.user.id)
+      } else {
+        user.value = null
+      }
     })
   }
 
