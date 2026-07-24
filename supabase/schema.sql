@@ -55,15 +55,17 @@ create table if not exists public.stories (
   created_at  timestamptz default now()
 );
 
--- ─── FRIENDSHIPS ─────────────────────────────────────────────
-create table if not exists public.friendships (
-  id           uuid primary key default gen_random_uuid(),
-  requester_id uuid references public.profiles(id) on delete cascade not null,
-  receiver_id  uuid references public.profiles(id) on delete cascade not null,
-  status       text not null default 'pending',
-  created_at   timestamptz default now(),
-  unique (requester_id, receiver_id)
-);
+-- Friendships
+drop policy if exists "friendships are viewable by involved users" on public.friendships;
+drop policy if exists "users can send friend requests"             on public.friendships;
+drop policy if exists "users can update their friendship status"   on public.friendships;
+drop policy if exists "users can delete their own friendships"     on public.friendships;
+create policy "friendships are viewable by involved users" on public.friendships for select using (auth.uid() = requester_id or auth.uid() = receiver_id);
+create policy "users can send friend requests"             on public.friendships for insert with check (auth.uid() = requester_id);
+create policy "users can update their friendship status"   on public.friendships for update using (auth.uid() = requester_id or auth.uid() = receiver_id);
+-- Needed for: declining a request, cancelling a request you sent, and unfriending.
+-- Without this policy, RLS silently blocks all deletes on this table.
+create policy "users can delete their own friendships"     on public.friendships for delete using (auth.uid() = requester_id or auth.uid() = receiver_id);
 
 -- ============================================================
 -- TRIGGER: auto-create profile on sign-up

@@ -1,10 +1,11 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 
-const LoginView    = () => import('@/views/LoginView.vue')
-const FeedView     = () => import('@/views/FeedView.vue')
-const ProfileView  = () => import('@/views/ProfileView.vue')
-const FriendsView  = () => import('@/views/FriendsView.vue')
+const LoginView       = () => import('@/views/LoginView.vue')
+const FeedView        = () => import('@/views/FeedView.vue')
+const ProfileView     = () => import('@/views/ProfileView.vue')
+const FriendsView     = () => import('@/views/FriendsView.vue')
+const ResetPasswordView = () => import('@/views/ResetPasswordView.vue')
 
 const routes = [
   {
@@ -12,6 +13,12 @@ const routes = [
     name: 'Login',
     component: LoginView,
     meta: { guestOnly: true },
+  },
+  {
+    // Supabase redirects here after clicking the password reset email link
+    path: '/reset-password',
+    name: 'ResetPassword',
+    component: ResetPasswordView,
   },
   {
     path: '/',

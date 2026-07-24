@@ -1,30 +1,62 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import NavBar from '@/components/NavBar.vue'
 import PostCard from '@/components/PostCard.vue'
 import CreatePost from '@/components/CreatePost.vue'
 import { useAuthStore } from '@/stores/auth'
 import { usePostsStore } from '@/stores/posts'
+import { useFriendsStore } from '@/stores/friends'
+import { supabase } from '@/lib/supabase'
 
 const route = useRoute()
 const auth = useAuthStore()
 const postsStore = usePostsStore()
+const friendsStore = useFriendsStore()
 
 // Fetch posts if store is empty (user navigated directly to profile)
 onMounted(async () => {
   if (postsStore.posts.length === 0) {
     await postsStore.fetchPosts()
   }
+  if (friendsStore.friendships.length === 0) {
+    await friendsStore.fetchAll()
+  }
+  await loadOtherProfileIfNeeded()
 })
+
+// Re-load when navigating from one profile to another
+watch(() => route.params.id, () => { loadOtherProfileIfNeeded() })
 
 // UUID comparison — both are strings
 const isOwnProfile = computed(() => route.params.id === auth.currentUser?.id)
 
-// Profile data — own profile reads from Supabase via auth store (snake_case)
+// ── Viewing someone else's profile ────────────────────────────
+const otherProfile = ref(null)
+const otherProfileLoading = ref(false)
+const otherProfileNotFound = ref(false)
+
+async function loadOtherProfileIfNeeded() {
+  if (isOwnProfile.value) return
+  otherProfileLoading.value = true
+  otherProfileNotFound.value = false
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('id', route.params.id)
+    .single()
+  if (error || !data) {
+    otherProfile.value = null
+    otherProfileNotFound.value = true
+  } else {
+    otherProfile.value = data
+  }
+  otherProfileLoading.value = false
+}
+
+// Profile data — own profile reads from the auth store, others from Supabase directly
 const profileUser = computed(() => {
-  if (!isOwnProfile.value) return null // other profiles not implemented yet
-  const u = auth.currentUser
+  const u = isOwnProfile.value ? auth.currentUser : otherProfile.value
   if (!u) return null
   return {
     id: u.id,
@@ -39,6 +71,37 @@ const profileUser = computed(() => {
       : 'Recently',
   }
 })
+
+// ── Friend button (only relevant on someone else's profile) ────
+const friendActionBusy = ref(false)
+const friendStatus = computed(() =>
+  isOwnProfile.value || !profileUser.value
+    ? { state: 'self' }
+    : friendsStore.statusWith(profileUser.value.id)
+)
+
+async function handleFriendAction() {
+  if (!profileUser.value) return
+  friendActionBusy.value = true
+  try {
+    const status = friendStatus.value
+    if (status.state === 'none') {
+      await friendsStore.sendRequest(profileUser.value.id)
+    } else if (status.state === 'pending_sent') {
+      await friendsStore.removeFriendship(status.id)
+    } else if (status.state === 'pending_received') {
+      await friendsStore.acceptRequest(status.id)
+    } else if (status.state === 'friends') {
+      if (confirm(`Remove ${profileUser.value.name} as a friend?`)) {
+        await friendsStore.removeFriendship(status.id)
+      }
+    }
+  } catch (e) {
+    alert(e.message)
+  } finally {
+    friendActionBusy.value = false
+  }
+}
 
 // Only show posts by this user
 const userPosts = computed(() =>
@@ -127,18 +190,23 @@ const activeTab = ref('Posts')
   <div class="min-h-screen bg-[#f0f2f5]">
     <NavBar />
 
-    <!-- Profile not found (viewing another user's profile — not yet implemented) -->
-    <div v-if="!isOwnProfile" class="pt-20 flex flex-col items-center justify-center text-center px-4">
+    <!-- Loading someone else's profile -->
+    <div v-if="!isOwnProfile && otherProfileLoading" class="pt-20 flex flex-col items-center justify-center text-center px-4 text-gray-400">
+      Loading profile…
+    </div>
+
+    <!-- Profile genuinely not found -->
+    <div v-else-if="!isOwnProfile && otherProfileNotFound" class="pt-20 flex flex-col items-center justify-center text-center px-4">
       <div class="w-20 h-20 rounded-full bg-gray-200 flex items-center justify-center mb-4">
         <svg class="w-10 h-10 text-gray-400" fill="currentColor" viewBox="0 0 24 24">
           <path d="M12 12c2.7 0 4.8-2.1 4.8-4.8S14.7 2.4 12 2.4 7.2 4.5 7.2 7.2 9.3 12 12 12zm0 2.4c-3.2 0-9.6 1.6-9.6 4.8v2.4h19.2v-2.4c0-3.2-6.4-4.8-9.6-4.8z"/>
         </svg>
       </div>
       <h2 class="text-xl font-bold text-gray-700">Profile not found</h2>
-      <p class="text-gray-500 text-sm mt-1">This profile isn't available yet.</p>
+      <p class="text-gray-500 text-sm mt-1">This user doesn't exist.</p>
     </div>
 
-    <!-- Own profile -->
+    <!-- Own or another user's profile -->
     <template v-else-if="profileUser">
       <!-- Cover + header -->
       <div class="pt-14 bg-white shadow-sm">
@@ -154,7 +222,7 @@ const activeTab = ref('Posts')
             <div v-else class="w-full h-full bg-gradient-to-br from-[#1877f2] to-[#4aa3ff]"></div>
 
             <!-- Edit cover button -->
-            <div class="absolute inset-0 bg-black/0 group-hover:bg-black/20 transition flex items-end justify-end p-4">
+            <div v-if="isOwnProfile" class="absolute inset-0 bg-black/0 group-hover:bg-black/20 transition flex items-end justify-end p-4">
               <label class="cursor-pointer bg-white/90 hover:bg-white flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold shadow transition opacity-0 group-hover:opacity-100">
                 <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
                   <path d="M9 2L7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z"/>
@@ -180,6 +248,7 @@ const activeTab = ref('Posts')
               </div>
               <!-- Camera badge -->
               <label
+                v-if="isOwnProfile"
                 class="absolute bottom-2 right-2 w-10 h-10 bg-gray-200 hover:bg-gray-300 rounded-full border-4 border-white flex items-center justify-center shadow cursor-pointer transition"
                 title="Change profile picture"
               >
@@ -196,7 +265,10 @@ const activeTab = ref('Posts')
                 <h1 class="text-3xl font-extrabold leading-tight">{{ profileUser.name }}</h1>
                 <p v-if="profileUser.bio" class="text-gray-500 mt-1 text-[15px]">{{ profileUser.bio }}</p>
               </div>
+
+              <!-- Own profile: edit button -->
               <button
+                v-if="isOwnProfile"
                 @click="startEdit"
                 class="flex items-center gap-2 bg-[#e4e6eb] hover:bg-[#d8dadf] px-4 py-2.5 rounded-xl font-bold text-sm transition self-start md:self-auto"
               >
@@ -204,6 +276,27 @@ const activeTab = ref('Posts')
                   <path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34a.9959.9959 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/>
                 </svg>
                 Edit profile
+              </button>
+
+              <!-- Someone else's profile: friend action button -->
+              <button
+                v-else
+                @click="handleFriendAction"
+                :disabled="friendActionBusy"
+                :class="[
+                  'flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-sm transition self-start md:self-auto disabled:opacity-50',
+                  friendStatus.state === 'friends'
+                    ? 'bg-[#e4e6eb] hover:bg-[#d8dadf] text-gray-800'
+                    : friendStatus.state === 'pending_sent'
+                    ? 'bg-[#e4e6eb] hover:bg-gray-300 text-gray-800'
+                    : 'bg-[#1877f2] hover:bg-[#166fe5] text-white'
+                ]"
+              >
+                <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M15 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm-9-2V7H4v3H1v2h3v3h2v-3h3v-2H6zm9 4c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>
+                <span v-if="friendStatus.state === 'friends'">Friends ✓</span>
+                <span v-else-if="friendStatus.state === 'pending_sent'">Request Sent</span>
+                <span v-else-if="friendStatus.state === 'pending_received'">Accept Request</span>
+                <span v-else>Add Friend</span>
               </button>
             </div>
           </div>
@@ -289,7 +382,7 @@ const activeTab = ref('Posts')
               <p v-if="profileUser.bio" class="text-gray-700 text-[15px] text-center pb-4 border-b border-gray-200 mb-4">
                 {{ profileUser.bio }}
               </p>
-              <button v-else @click="startEdit" class="text-[#1877f2] text-sm font-semibold hover:underline block text-center w-full pb-3 border-b border-gray-200 mb-3">
+              <button v-else-if="isOwnProfile" @click="startEdit" class="text-[#1877f2] text-sm font-semibold hover:underline block text-center w-full pb-3 border-b border-gray-200 mb-3">
                 + Add a bio
               </button>
 
@@ -308,7 +401,7 @@ const activeTab = ref('Posts')
                 </div>
               </div>
 
-              <button @click="startEdit" class="w-full mt-4 py-2.5 bg-[#e4e6eb] hover:bg-[#d8dadf] rounded-xl font-bold text-sm transition">
+              <button v-if="isOwnProfile" @click="startEdit" class="w-full mt-4 py-2.5 bg-[#e4e6eb] hover:bg-[#d8dadf] rounded-xl font-bold text-sm transition">
                 Edit details
               </button>
             </div>
@@ -316,10 +409,10 @@ const activeTab = ref('Posts')
 
           <!-- Posts feed -->
           <div class="flex-1 min-w-0">
-            <CreatePost />
+            <CreatePost v-if="isOwnProfile" />
             <div v-if="userPosts.length === 0" class="bg-white rounded-2xl shadow-sm p-10 text-center text-gray-400">
               <p class="font-semibold text-lg">No posts yet</p>
-              <p class="text-sm mt-1">Share something to get started!</p>
+              <p class="text-sm mt-1">{{ isOwnProfile ? 'Share something to get started!' : 'This user hasn\'t posted anything yet.' }}</p>
             </div>
             <PostCard v-for="post in userPosts" :key="post.id" :post="post" />
           </div>
